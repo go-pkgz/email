@@ -423,20 +423,47 @@ func formatAddress(addr string) string {
 // maxLineLen is the longest header line RFC 5322 allows, in octets without the line break
 const maxLineLen = 998
 
+// foldWords folds s at its spaces where the next word would take the line, already lineLen octets long, past
+// maxLineLen, keeping reserve octets free after the last word. It returns s folded and the length of its last line.
+// A word longer than a line stays whole, there is no place to fold it.
+func foldWords(s string, lineLen, reserve int) (folded string, lastLen int) {
+	words := strings.Split(s, " ")
+	var b strings.Builder
+	for i, w := range words {
+		if i > 0 {
+			need := len(" ") + len(w)
+			if i == len(words)-1 {
+				need += reserve
+			}
+			if lineLen+need > maxLineLen {
+				b.WriteString("\n ")
+				lineLen = len(" ")
+			} else {
+				b.WriteString(" ")
+				lineLen += len(" ")
+			}
+		}
+		b.WriteString(w)
+		lineLen += len(w)
+	}
+	return b.String(), lineLen
+}
+
 // joinAddresses joins the trimmed addresses of a header with ", " for a line that already holds start octets,
 // the header name and colon. The space after a comma is where the header folds, when the next address would take
-// the line past maxLineLen, so a short list stays on one line.
+// the line past maxLineLen, so a short list stays on one line. An address too long for a line of its own folds
+// between its words, i.e. the encoded words of its display name.
 func joinAddresses(addrs []string, start int) string {
 	var b strings.Builder
 	lineLen := start
 	for i, addr := range addrs {
 		addr = strings.TrimSpace(addr)
+		comma := 0
+		if i < len(addrs)-1 {
+			comma = len(",") // the comma that follows the address on the same line
+		}
 		if i > 0 {
-			next := len(", ") + len(addr)
-			if i < len(addrs)-1 {
-				next++ // the comma that follows the address on the same line
-			}
-			if lineLen+next > maxLineLen {
+			if lineLen+len(", ")+len(addr)+comma > maxLineLen {
 				b.WriteString(",\n ")
 				lineLen = len(" ")
 			} else {
@@ -444,8 +471,9 @@ func joinAddresses(addrs []string, start int) string {
 				lineLen += len(", ")
 			}
 		}
-		b.WriteString(addr)
-		lineLen += len(addr)
+		var folded string
+		folded, lineLen = foldWords(addr, lineLen, comma)
+		b.WriteString(folded)
 	}
 	return b.String()
 }
@@ -625,13 +653,15 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 	mpRelated := multipart.NewWriter(buff)
 	boundaryRelated := mpRelated.Boundary()
 
-	addHeader("From", formatAddress(params.From))
+	from, _ := foldWords(formatAddress(params.From), len("From: "), 0)
+	addHeader("From", from)
 	to := make([]string, 0, len(params.To))
 	for _, rcpt := range params.To {
 		to = append(to, formatAddress(rcpt))
 	}
 	addHeader("To", joinAddresses(to, len("To: ")))
-	addHeader("Subject", mime.BEncoding.Encode("utf-8", params.Subject))
+	subject, _ := foldWords(mime.BEncoding.Encode("utf-8", params.Subject), len("Subject: "), 0)
+	addHeader("Subject", subject)
 
 	if params.UnsubscribeLink != "" {
 		addHeader("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")
