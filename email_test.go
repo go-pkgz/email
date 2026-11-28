@@ -1105,6 +1105,69 @@ func TestEmail_SendFoldsLongTo(t *testing.T) {
 	assert.Equal(t, addrs, rcpt, "RCPT TO gets the same addresses as the header")
 }
 
+func TestFoldWords(t *testing.T) {
+	long := strings.Repeat("a", 990)
+	tests := []struct {
+		name     string
+		s        string
+		lineLen  int
+		reserve  int
+		want     string
+		wantLast int
+	}{
+		{"short text stays whole", "a b c", 6, 0, "a b c", 11},
+		{"no space to fold at", long + "bbbbbbbbbb", 6, 0, long + "bbbbbbbbbb", 1006},
+		{"line of exactly the limit stays whole", long[:986] + " bbbbb", 6, 0, long[:986] + " bbbbb", 998},
+		{"line one octet over the limit folds", long[:986] + " bbbbbb", 6, 0, long[:986] + "\n bbbbbb", 7},
+		{"reserve after the last word counted", long[:986] + " bbbbb", 6, 1, long[:986] + "\n bbbbb", 6},
+		{"several folds", long + " " + long + " c", 6, 0, long + "\n " + long + " c", 993},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, last := foldWords(tt.s, tt.lineLen, tt.reserve)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantLast, last)
+			assert.Equal(t, tt.s, strings.ReplaceAll(got, "\n ", " "), "unfolding restores the text")
+		})
+	}
+}
+
+func TestEmail_buildMessageFoldsLongHeaders(t *testing.T) {
+	han := strings.Repeat("漢", 90)
+	subject := strings.Repeat("漢", 250)
+	firstFills := `"` + strings.Repeat("a", 490) + " " + strings.Repeat("b", 491) + `" <c@example.com>`
+	s := NewSender("localhost")
+	s.timeNow = func() time.Time { return time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC) }
+
+	msg, err := s.buildMessage("text", Params{
+		From:    han + " <from@example.com>",
+		To:      []string{han + " <to@example.com>", firstFills, "b@example.com"},
+		Subject: subject,
+	})
+	require.NoError(t, err)
+
+	header, _, found := strings.Cut(msg.String(), "\n\n")
+	require.True(t, found)
+	for _, line := range strings.Split(header, "\n") {
+		assert.LessOrEqual(t, len(line), maxLineLen, "header line %.40q...", line)
+	}
+
+	m, err := mail.ReadMessage(strings.NewReader(msg.String()))
+	require.NoError(t, err)
+	from, err := m.Header.AddressList("From")
+	require.NoError(t, err)
+	assert.Equal(t, []*mail.Address{{Name: han, Address: "from@example.com"}}, from)
+	to, err := m.Header.AddressList("To")
+	require.NoError(t, err)
+	assert.Equal(t, []*mail.Address{{Name: han, Address: "to@example.com"},
+		{Name: strings.Repeat("a", 490) + " " + strings.Repeat("b", 491), Address: "c@example.com"},
+		{Address: "b@example.com"}}, to)
+	subj, err := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject"))
+	require.NoError(t, err)
+	assert.Equal(t, subject, subj)
+}
+
 func TestEmail_buildMessageWithMIME(t *testing.T) {
 
 	e := NewSender("localhost", ContentType("text/html"))
