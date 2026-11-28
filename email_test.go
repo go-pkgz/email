@@ -615,7 +615,7 @@ func TestEmail_SendEmptyRecipient(t *testing.T) {
 	}
 
 	t.Run("batch goes on after a message with an empty recipient", func(t *testing.T) {
-		client := newBatchClientMock() // no Reset method, a rejected transaction would stop the batch
+		client := newBatchClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		err := sender.SendBatch(context.Background(), []Message{
 			{Text: "first", Params: Params{From: "from@example.com", To: []string{"a@example.com", ""}}},
@@ -643,7 +643,7 @@ func TestEmail_SendNoSender(t *testing.T) {
 	}
 
 	t.Run("batch goes on after a message without sender", func(t *testing.T) {
-		client := newBatchClientMock() // no Reset method, a rejected transaction would stop the batch
+		client := newBatchClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		err := sender.SendBatch(context.Background(), []Message{
 			{Text: "first", Params: Params{To: []string{"a@example.com"}}},
@@ -1356,7 +1356,6 @@ func TestEmail_buildMessageFileNameInjection(t *testing.T) {
 
 func TestEmail_buildMessageInlineImageContentID(t *testing.T) {
 	e := NewSender("localhost", ContentType("text/html"))
-	// each image gets its own content, so the part a Content-ID points at tells which file it came from
 	type image struct{ dir, name, cid string }
 
 	tests := []struct {
