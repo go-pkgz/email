@@ -72,7 +72,8 @@ Key design points that span files:
 
 - **Envelope vs. headers.** `extractEmailAddress` (via `net/mail`) strips a display name so `MAIL FROM` /
   `RCPT TO` get a bare address, while the `From`/`To` *headers* keep the `"Name" <addr>` form, with the name
-  RFC 2047 encoded by `formatAddress`, and `joinAddresses` joins the `To` addresses, trimmed, with ", ".
+  RFC 2047 encoded by `formatAddress`, and `joinAddresses` joins the `To` addresses, trimmed, with ", ", folding
+  before an address only when it would take the line past the 998 octets RFC 5322 allows.
   `extractEmailAddress` and `formatAddress` fall back to the raw string if parsing fails.
 
 - **`timeNow` field** is an injectable clock (`func() time.Time`, defaults to `time.Now`) so tests can pin the

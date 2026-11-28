@@ -1020,6 +1020,9 @@ func TestEmail_buildMessageAddressDisplayNames(t *testing.T) {
 
 func TestJoinAddresses(t *testing.T) {
 	encoded := formatAddress(`"Иван Петров" <a@example.com>`)
+	start := len("To: ")
+	atLimit := []string{strings.Repeat("a", 490) + "@x.org", strings.Repeat("b", 490) + "@x.org"}
+	overLimit := []string{atLimit[0], "c" + atLimit[1]}
 	tests := []struct {
 		name  string
 		addrs []string
@@ -1030,12 +1033,18 @@ func TestJoinAddresses(t *testing.T) {
 		{"whitespace around addresses trimmed", []string{"  a@example.com\t", " b@example.com \t"}, "a@example.com, b@example.com"},
 		{"encoded names separated by a space", []string{encoded, encoded}, encoded + ", " + encoded},
 		{"quoted name with a comma kept whole", []string{"a@example.com", `"Doe, John" <b@example.com>`}, `a@example.com, "Doe, John" <b@example.com>`},
+		{"line of exactly the limit stays whole", atLimit, atLimit[0] + ", " + atLimit[1]},
+		{"line one octet over the limit folds", overLimit, overLimit[0] + ",\n " + overLimit[1]},
+		{"comma before a fold counted", []string{atLimit[0], atLimit[1], "c@x.org"}, atLimit[0] + ",\n " + atLimit[1] + ", c@x.org"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := joinAddresses(tt.addrs)
+			got := joinAddresses(tt.addrs, start)
 			assert.Equal(t, tt.want, got)
+			for _, line := range strings.Split("To: "+got, "\n") {
+				assert.LessOrEqual(t, len(line), maxLineLen)
+			}
 
 			m, err := mail.ReadMessage(strings.NewReader("To: " + got + "\n\nbody"))
 			require.NoError(t, err)
@@ -1050,6 +1059,50 @@ func TestJoinAddresses(t *testing.T) {
 			assert.Equal(t, want, parsed, "the header reads back as the same addresses")
 		})
 	}
+}
+
+func TestEmail_SendFoldsLongTo(t *testing.T) {
+	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
+	client := newBatchClientMock()
+	client.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
+	s := NewSender("localhost", SMTP(client))
+
+	to := make([]string, 0, 40)
+	addrs := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		addr := fmt.Sprintf("recipient%d@example.com", i)
+		to = append(to, fmt.Sprintf(`"Получатель номер %d" <%s>`, i, addr))
+		addrs = append(addrs, addr)
+	}
+	require.NoError(t, s.Send("text", Params{From: "from@example.com", To: to, Subject: "subj"}))
+
+	msg := wc.buff.String()
+	header, _, found := strings.Cut(msg, "\n\n")
+	require.True(t, found)
+	lines := strings.Split(header, "\n")
+	folded := 0
+	for _, line := range lines {
+		assert.LessOrEqual(t, len(line), maxLineLen, "header line %.40q...", line)
+		if strings.HasPrefix(line, " ") {
+			folded++
+		}
+	}
+	assert.Positive(t, folded, "the To header is folded")
+
+	m, err := mail.ReadMessage(strings.NewReader(msg))
+	require.NoError(t, err)
+	list, err := m.Header.AddressList("To")
+	require.NoError(t, err)
+	require.Len(t, list, len(to))
+	rcpt := make([]string, 0, len(to))
+	for _, c := range client.RcptCalls() {
+		rcpt = append(rcpt, c.To)
+	}
+	for i, a := range list {
+		assert.Equal(t, fmt.Sprintf("Получатель номер %d", i), a.Name)
+		assert.Equal(t, addrs[i], a.Address)
+	}
+	assert.Equal(t, addrs, rcpt, "RCPT TO gets the same addresses as the header")
 }
 
 func TestEmail_buildMessageWithMIME(t *testing.T) {

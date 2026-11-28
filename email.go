@@ -420,14 +420,34 @@ func formatAddress(addr string) string {
 	return a.String()
 }
 
-// joinAddresses joins the addresses of a header with a comma and a space, each trimmed of surrounding whitespace.
-// RFC 2047 needs the space between an encoded display name and the comma before it.
-func joinAddresses(addrs []string) string {
-	trimmed := make([]string, 0, len(addrs))
-	for _, addr := range addrs {
-		trimmed = append(trimmed, strings.TrimSpace(addr))
+// maxLineLen is the longest header line RFC 5322 allows, in octets without the line break
+const maxLineLen = 998
+
+// joinAddresses joins the trimmed addresses of a header with ", " for a line that already holds start octets,
+// the header name and colon. The space after a comma is where the header folds, when the next address would take
+// the line past maxLineLen, so a short list stays on one line.
+func joinAddresses(addrs []string, start int) string {
+	var b strings.Builder
+	lineLen := start
+	for i, addr := range addrs {
+		addr = strings.TrimSpace(addr)
+		if i > 0 {
+			next := len(", ") + len(addr)
+			if i < len(addrs)-1 {
+				next++ // the comma that follows the address on the same line
+			}
+			if lineLen+next > maxLineLen {
+				b.WriteString(",\n ")
+				lineLen = len(" ")
+			} else {
+				b.WriteString(", ")
+				lineLen += len(", ")
+			}
+		}
+		b.WriteString(addr)
+		lineLen += len(addr)
 	}
-	return strings.Join(trimmed, ", ")
+	return b.String()
 }
 
 func (em *Sender) String() string {
@@ -610,7 +630,7 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 	for _, rcpt := range params.To {
 		to = append(to, formatAddress(rcpt))
 	}
-	addHeader("To", joinAddresses(to))
+	addHeader("To", joinAddresses(to, len("To: ")))
 	addHeader("Subject", mime.BEncoding.Encode("utf-8", params.Subject))
 
 	if params.UnsubscribeLink != "" {
