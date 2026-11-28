@@ -65,8 +65,9 @@ See [go docs](https://pkg.go.dev/github.com/go-pkgz/email#Sender.Send) for `Send
 
 HTML refers to an inline image by its Content-Id with `cid:`. An image keeps its file name as the Content-Id,
 `<logo.png>` referred to as `cid:logo.png`, when no other image in `InlineImages` has the same file name and the name
-is a valid Content-Id that a `cid:` URL carries as is: parts of ASCII letters, digits and `` !$&'*+-=_~ `` joined by
-single dots, with no dot at either end, and optionally one `@` between two such parts, as in `logo@2x.png`. Any other
+is a valid Content-Id: parts of ASCII letters, digits and `` !#$%&'*+-/=?^_`{|}~ `` joined by single dots, with no
+dot at either end, and optionally one `@` between two such parts, as in `logo@2x.png`. A `cid:` URL percent-encodes
+the characters `` # % / ? ^ ` { | } `` of such a name, so `<50%.png>` is referred to as `cid:50%25.png`. Any other
 image, including each image whose file name appears more than once in the list, gets the generated Content-Id
 `<N.name>`, where `N` is the position of the image in `InlineImages`, counting from 0, and `name` is the file name
 with every character other than ASCII letters, digits, dots, hyphens and underscores replaced by an underscore and

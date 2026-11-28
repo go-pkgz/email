@@ -58,9 +58,10 @@ Key design points that span files:
 - **`buildMessage` is the intricate part.** It assembles headers manually, then bodies: `multipart/mixed` for
   attachments, `multipart/related` for inline images, quoted-printable for the text body. An inline image keeps
   its file name as `Content-ID` when the name is a valid Content-ID that no other inline image has
-  (`validContentID`); any other gets `<N.name>`, its position in `InlineImages` and the file name with everything
-  outside `[A-Za-z0-9._-]` and every empty dot-separated part replaced by `_` (`generatedContentID`). Kept names are
-  reserved first, and a generated `N.name` that equals one becomes `N-1.name`, `N-2.name` and so on (`contentIDs`).
+  (`validContentID`, full RFC 5322 atext, so a `cid:` URL percent-encodes `` # % / ? ^ ` { | } `` in it); any
+  other gets `<N.name>`, its position in `InlineImages` and the file name with everything outside `[A-Za-z0-9._-]`
+  and every empty dot-separated part replaced by `_` (`generatedContentID`). Kept names are reserved first, and a
+  generated `N.name` that equals one becomes `N-1.name`, `N-2.name` and so on (`contentIDs`).
   Attachment/inline type is sniffed from the first 512 bytes via `http.DetectContentType`, then the file is
   re-seeked to 0 and base64-encoded. Changes here are easy to break silently — the tests assert on the exact
   serialized message string.

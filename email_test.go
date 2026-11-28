@@ -1369,6 +1369,8 @@ func TestEmail_buildMessageInlineImageContentID(t *testing.T) {
 			{"a", "logo@2x.png", "logo@2x.png"},
 			{"a", "a-b_c.1.png", "a-b_c.1.png"},
 			{"a", "x+y=z~!$&'*.png", "x+y=z~!$&'*.png"},
+			{"a", "50%.png", "50%.png"},
+			{"a", "a#b?c^d`e{f|g}h.png", "a#b?c^d`e{f|g}h.png"},
 		}},
 		{"a repeated name is generated for every image that has it", []image{
 			{"a", "logo.png", "0.logo.png"},
@@ -1388,16 +1390,15 @@ func TestEmail_buildMessageInlineImageContentID(t *testing.T) {
 			{"a", ".hidden.png", "3._.hidden.png"},
 			{"a", "a..b.png", "4.a._.b.png"},
 			{"a", "trailing.", "5.trailing._"},
-			{"a", "50%.png", "6.50_.png"},
-			{"a", "a#b?.png", "7.a_b_.png"},
-			{"a", "two@at@x.png", "8.two_at_x.png"},
-			{"a", "@x.png", "9._x.png"},
-			{"a", "x@.png", "10.x_.png"},
+			{"a", "two@at@x.png", "6.two_at_x.png"},
+			{"a", "@x.png", "7._x.png"},
+			{"a", "x@.png", "8.x_.png"},
+			{"a", "a[b].png", "9.a_b_.png"},
+			{"a", "a:b.png", "10.a_b.png"},
 		}},
 	}
 
-	// dot-atom-text of the characters validContentID allows, with at most one "@"
-	atom := `[A-Za-z0-9!$&'*+=_~-]+`
+	atom := "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
 	dotAtom := atom + `(\.` + atom + `)*`
 	validID := regexp.MustCompile(`^<` + dotAtom + `(@` + dotAtom + `)?>$`)
 
@@ -1440,10 +1441,11 @@ func TestValidContentID(t *testing.T) {
 		valid bool
 	}{
 		{"logo.png", true}, {"logo@2x.png", true}, {"a.b@c.d", true}, {"x+y=z~!$&'*_-.png", true}, {"README", true},
+		{"50%.png", true}, {"a#b", true}, {"a?b", true}, {"a/b", true}, {"a{b}", true}, {"a|b", true}, {"a^b", true},
+		{"a`b", true},
 		{"", false}, {".png", false}, {"logo.", false}, {"a..b", false}, {"@x", false}, {"x@", false}, {"a@b@c", false},
-		{"my photo.png", false}, {"50%.png", false}, {"a#b", false}, {"a?b", false}, {"<a>", false}, {`a"b`, false},
-		{"a;b", false}, {"a,b", false}, {"a(b)", false}, {"a/b", false}, {"a{b}", false}, {"a|b", false}, {"a^b", false},
-		{"a`b", false}, {"отчёт.png", false}, {"tab\t.png", false},
+		{"my photo.png", false}, {"<a>", false}, {`a"b`, false}, {"a;b", false}, {"a,b", false}, {"a(b)", false},
+		{"a[b]", false}, {"a:b", false}, {`a\b`, false}, {"отчёт.png", false}, {"tab\t.png", false},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.valid, validContentID(tt.name), "%q", tt.name)

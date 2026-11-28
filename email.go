@@ -782,12 +782,8 @@ func (em *Sender) writeFile(mp *multipart.Writer, attachment, disposition, conte
 	return encoder.Close()
 }
 
-// contentIDs returns the Content-ID, without angle brackets, of each inline image, given the file names in the
-// order of InlineImages. A name that is a valid Content-ID and that no other image in the list has keeps it as
-// is, so that HTML written as cid:logo.png goes on working. Every other image, the ones with a name that is not
-// valid and all the images sharing a repeated name, gets the generated ID N.name (see generatedContentID).
-// The kept names are reserved before any ID is generated, so a generated ID never equals a kept one: when N.name
-// is taken, N-1.name, N-2.name and so on are tried in turn. Names are compared case-sensitively.
+// contentIDs returns the Content-ID of each inline image, without angle brackets. A valid file name used by one image
+// only is kept, so HTML written as cid:logo.png keeps working; kept names are reserved first so no generated ID equals one.
 func contentIDs(names []string) []string {
 	count := make(map[string]int, len(names))
 	for _, name := range names {
@@ -816,12 +812,9 @@ func contentIDs(names []string) []string {
 	return ids
 }
 
-// validContentID reports whether a file name can be used as a Content-ID as is and referred to by the same text
-// in a cid: URL. It accepts the id-left of an RFC 5322 msg-id, dot-atom-text, optionally followed by "@" and a
-// second dot-atom-text as id-right: atoms of one or more characters joined by single dots, with no dot at either
-// end. The atom characters are the RFC 5322 atext a cid: URL carries without percent-encoding (RFC 2392):
-// ASCII letters, digits and ! $ & ' * + - = _ ~. Everything else, a space, a non-ASCII letter, %, # or ? among
-// them, makes the name invalid, and so does a second "@".
+// validContentID reports whether a file name is a valid Content-ID as is: an RFC 5322 msg-id without the brackets,
+// with the right side after "@" optional, so a name such as logo.png or logo@2x.png can be kept. A cid: URL
+// percent-encodes the # % / ? ^ ` { | } characters of a kept name, so <50%.png> is referred to as cid:50%25.png.
 func validContentID(name string) bool {
 	left, right, hasRight := strings.Cut(name, "@")
 	if !validDotAtom(left) {
@@ -830,14 +823,14 @@ func validContentID(name string) bool {
 	return !hasRight || validDotAtom(right)
 }
 
-// validDotAtom reports whether s is dot-atom-text made of the characters validContentID allows
+// validDotAtom reports whether s is RFC 5322 dot-atom-text
 func validDotAtom(s string) bool {
 	for _, atom := range strings.Split(s, ".") {
 		if atom == "" {
 			return false
 		}
 		for _, r := range atom {
-			if !isContentIDChar(r) {
+			if !isAtext(r) {
 				return false
 			}
 		}
@@ -845,13 +838,12 @@ func validDotAtom(s string) bool {
 	return true
 }
 
-func isContentIDChar(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!$&'*+-=_~", r)
+// isAtext reports whether r is RFC 5322 atext
+func isAtext(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-/=?^_`{|}~", r)
 }
 
-// generatedContentID makes the name part of a generated Content-ID from a file name: every character other than an
-// ASCII letter, a digit, a dot, a hyphen or an underscore becomes an underscore, and so does every empty atom
-// (a leading, trailing or doubled dot gets an underscore on its empty side), so the result is always dot-atom-text.
+// generatedContentID makes the name part of a generated Content-ID, a dot-atom-text that a cid: URL carries unescaped
 func generatedContentID(fName string) string {
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
