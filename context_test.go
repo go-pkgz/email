@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -60,9 +61,18 @@ func TestEmail_SendContext(t *testing.T) {
 	})
 
 	sender := NewSender(host, Port(port), TimeOut(time.Second*5))
+	watchers := ctxWatchers() // other tests can leave some
 	params := Params{From: "from@example.com", To: []string{"to@example.com"}, Subject: "subj"}
 	require.NoError(t, sender.SendContext(context.Background(), "test body", params))
 	waitSMTPTestServer(t, done)
+	assert.Eventually(t, func() bool { return ctxWatchers() <= watchers }, time.Second*3, time.Millisecond*10,
+		"the goroutine watching the context is still running")
+}
+
+// ctxWatchers returns the number of running goroutines that watch the context of a connection
+func ctxWatchers() int {
+	buf := make([]byte, 1<<20)
+	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "(*Sender).client.func")
 }
 
 func TestEmail_SendContextStalledServer(t *testing.T) {

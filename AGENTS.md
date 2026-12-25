@@ -39,7 +39,11 @@ Key design points that span files:
 - **`em.client()` handles the two transport modes:** plain (dial + optional STARTTLS, port 587), and implicit
   `TLS` (dial over TLS, port 465), where `STARTTLS` is ignored. `InsecureSkipVerify` feeds the `tls.Config`.
 
-- **Context binding.** `SendContext` and `SendBatch` hand `ctx` to `em.client()`, which dials with it, sets the
+- **`session` is the connection of one call.** `SendContext` and `SendBatch` each make one and defer `session.close`
+  before their checks, so an injected client is closed even if a check fails before `session.open`. After a successful
+  `QUIT`, `session.close` doesn't call `Close`.
+
+- **Context binding.** `session.open` hands `ctx` to `em.client()`, which dials with it, sets the
   ctx deadline on the connection and starts a goroutine closing the connection as soon as `ctx` is done: net/smtp
   calls take no context, so closing the connection is the only way to interrupt them. The returned `stop` func
   releases that goroutine. A client injected with `SMTP()` owns its connection, so `ctx` can't interrupt a call on

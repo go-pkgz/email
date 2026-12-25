@@ -164,19 +164,10 @@ func (em *Sender) Send(text string, params Params) error {
 func (em *Sender) SendContext(ctx context.Context, text string, params Params) error {
 	em.logger.Logf("[DEBUG] send %d bytes to %v", len(text), params.To) // the text can hold a secret, i.e. a reset code
 
-	client := em.smtpClient // set by the SMTP option, nil when SendContext makes its own client below
+	sess := em.newSession()
+	defer sess.close()
 
-	var quit bool
-	defer func() {
-		if quit || client == nil { // quit set if Quit() call passed because it's closing connection as well.
-			return
-		}
-		if e := client.Close(); e != nil {
-			em.logger.Logf("[WARN] can't close smtp connection, %v", e)
-		}
-	}()
-
-	if err := ctx.Err(); err != nil { // nothing started yet, a client set with the SMTP option is closed by the defer
+	if err := ctx.Err(); err != nil { // nothing started yet
 		return err
 	}
 
@@ -190,24 +181,13 @@ func (em *Sender) SendContext(ctx context.Context, text string, params Params) e
 		return fmt.Errorf("can't make email message: %w", err)
 	}
 
-	if client == nil { // if client not set make new net/smtp
-		c, stop, e := em.client(ctx)
-		if e != nil {
-			return fmt.Errorf("failed to make smtp client: %w", e)
-		}
-		defer stop() // runs before the deferred close above, releasing the ctx watcher first
-		client = c
-	}
-
-	if err := em.authenticate(client); err != nil {
+	if err := sess.open(ctx); err != nil {
 		return err
 	}
-
-	if err := em.transaction(client, msg, params); err != nil {
+	if err := em.transaction(sess.client, msg, params); err != nil {
 		return err
 	}
-
-	quit = em.quit(client)
+	sess.quit()
 	return nil
 }
 
@@ -224,17 +204,8 @@ func (em *Sender) SendContext(ctx context.Context, text string, params Params) e
 func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 	em.logger.Logf("[DEBUG] send batch of %d messages", len(msgs))
 
-	client := em.smtpClient // set by the SMTP option, nil when SendBatch makes its own client below
-
-	var quit bool
-	defer func() {
-		if quit || client == nil {
-			return
-		}
-		if e := client.Close(); e != nil {
-			em.logger.Logf("[WARN] can't close smtp connection, %v", e)
-		}
-	}()
+	sess := em.newSession()
+	defer sess.close()
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -242,17 +213,7 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 	if len(msgs) == 0 {
 		return nil
 	}
-
-	if client == nil {
-		c, stop, err := em.client(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to make smtp client: %w", err)
-		}
-		defer stop()
-		client = c
-	}
-
-	if err := em.authenticate(client); err != nil {
+	if err := sess.open(ctx); err != nil {
 		return err
 	}
 
@@ -266,7 +227,7 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 		}
 
 		em.logger.Logf("[DEBUG] send batch message %d, %d bytes to %v", i, len(m.Text), m.Params.To)
-		err := em.sendMessage(client, m)
+		err := em.sendMessage(sess.client, m)
 		if err == nil {
 			continue
 		}
@@ -284,7 +245,7 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 			em.fillUnsent(errs[i+1:], cerr)
 			break
 		}
-		if rerr := em.reset(client, err); rerr != nil {
+		if rerr := em.reset(sess.client, err); rerr != nil {
 			if cerr := ctxDone(ctx); cerr != nil {
 				rerr = fmt.Errorf("%w: %v", cerr, rerr)
 			}
@@ -293,11 +254,62 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 		}
 	}
 
-	quit = em.quit(client)
+	sess.quit()
 	if failed {
 		return &BatchError{Errs: errs}
 	}
 	return nil
+}
+
+// session is the SMTP connection of one SendContext or SendBatch call
+type session struct {
+	em     *Sender
+	client SMTPClient // set with the SMTP option, or made by open
+	stop   func()     // releases the ctx watcher of a client made by open
+	ended  bool       // QUIT passed, which closes the connection as well
+}
+
+func (em *Sender) newSession() *session {
+	return &session{em: em, client: em.smtpClient, stop: func() {}}
+}
+
+// open makes the client, unless one was set with the SMTP option, and authenticates
+func (s *session) open(ctx context.Context) error {
+	if s.client == nil {
+		client, stop, err := s.em.client(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to make smtp client: %w", err)
+		}
+		s.client, s.stop = client, stop
+	}
+
+	auth := s.em.auth()
+	if auth == nil {
+		return nil
+	}
+	if err := s.client.Auth(auth); err != nil {
+		return fmt.Errorf("failed to auth to smtp %s:%d, %w", s.em.host, s.em.port, err)
+	}
+	return nil
+}
+
+func (s *session) quit() {
+	if err := s.client.Quit(); err != nil {
+		s.em.logger.Logf("[WARN] failed to send quit command to %s:%d, %v", s.em.host, s.em.port, err)
+		return
+	}
+	s.ended = true
+}
+
+// close closes the client when quit didn't, one set with the SMTP option even if the session was never opened
+func (s *session) close() {
+	s.stop()
+	if s.ended || s.client == nil {
+		return
+	}
+	if err := s.client.Close(); err != nil {
+		s.em.logger.Logf("[WARN] can't close smtp connection, %v", err)
+	}
 }
 
 // ctxDone returns the ctx error, also when the deadline has passed and ctx.Err isn't set yet:
@@ -352,17 +364,6 @@ func (em *Sender) fillUnsent(errs []error, err error) {
 	}
 }
 
-func (em *Sender) authenticate(client SMTPClient) error {
-	auth := em.auth()
-	if auth == nil {
-		return nil
-	}
-	if err := client.Auth(auth); err != nil {
-		return fmt.Errorf("failed to auth to smtp %s:%d, %w", em.host, em.port, err)
-	}
-	return nil
-}
-
 func (em *Sender) transaction(client SMTPClient, msg *bytes.Buffer, params Params) error {
 	if err := client.Mail(extractEmailAddress(params.From)); err != nil {
 		return fmt.Errorf("bad from address %q: %w", params.From, err)
@@ -387,15 +388,6 @@ func (em *Sender) transaction(client SMTPClient, msg *bytes.Buffer, params Param
 		return fmt.Errorf("failed to send email to %q: %w", params.To, err)
 	}
 	return nil
-}
-
-// quit ends the session, it reports whether QUIT passed, closing the connection as well
-func (em *Sender) quit(client SMTPClient) bool {
-	if err := client.Quit(); err != nil {
-		em.logger.Logf("[WARN] failed to send quit command to %s:%d, %v", em.host, em.port, err)
-		return false
-	}
-	return true
 }
 
 // extractEmailAddress extracts the email address from a string that may contain a display name.
