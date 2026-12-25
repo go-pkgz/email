@@ -659,6 +659,67 @@ func TestEmail_SendNoSender(t *testing.T) {
 	})
 }
 
+func TestEmail_SendQuotedLocalPart(t *testing.T) {
+	for _, addr := range []string{`"john doe"@example.org`, `"a>b"@example.org`} {
+		t.Run(addr, func(t *testing.T) {
+			client := newBatchClientMock()
+			s := NewSender("localhost", SMTP(client))
+			require.NoError(t, s.Send("some text", Params{From: addr, To: []string{"to@example.org", "John <" + addr + ">"}}))
+			require.Len(t, client.MailCalls(), 1)
+			assert.Equal(t, addr, client.MailCalls()[0].From)
+			require.Len(t, client.RcptCalls(), 2)
+			assert.Equal(t, addr, client.RcptCalls()[1].To)
+		})
+	}
+}
+
+func TestEmail_SendMalformedAddress(t *testing.T) {
+	const good, bad = "good@example.org", "a>b@example.org"
+
+	tests := []struct {
+		name   string
+		params Params
+		expErr string
+	}{
+		{"recipient", Params{From: good, To: []string{good, bad}}, `can't make email message: invalid To address "a>b@example.org"`},
+		{"sender", Params{From: bad, To: []string{good}}, `can't make email message: invalid From address "a>b@example.org"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newBatchClientMock()
+			err := NewSender("localhost", SMTP(client)).Send("some text", tt.params)
+			require.EqualError(t, err, tt.expErr)
+			assert.Empty(t, client.MailCalls(), "rejected before talking to the server")
+			assert.Empty(t, client.RcptCalls())
+		})
+
+		t.Run(tt.name+" in a batch", func(t *testing.T) {
+			client := newBatchClientMock()
+			err := NewSender("localhost", SMTP(client)).SendBatch(context.Background(), []Message{
+				{Text: "first", Params: tt.params},
+				{Text: "second", Params: Params{From: good, To: []string{good}}},
+			})
+			var batchErr *BatchError
+			require.ErrorAs(t, err, &batchErr)
+			require.EqualError(t, batchErr.Errs[0], tt.expErr)
+			require.NoError(t, batchErr.Errs[1])
+			assert.Len(t, client.MailCalls(), 1, "only the second message reaches the server")
+		})
+	}
+
+	// these don't parse either, some servers accept them
+	for _, addr := range []string{"me@example.org <me@example.org>", "me@example.org <me@example.org> ", "me@example.org>"} {
+		t.Run(fmt.Sprintf("%q is sent as given", addr), func(t *testing.T) {
+			client := newBatchClientMock()
+			require.NoError(t, NewSender("localhost", SMTP(client)).Send("some text", Params{From: addr, To: []string{addr}}))
+			require.Len(t, client.MailCalls(), 1)
+			assert.Equal(t, addr, client.MailCalls()[0].From)
+			require.Len(t, client.RcptCalls(), 1)
+			assert.Equal(t, addr, client.RcptCalls()[0].To)
+		})
+	}
+}
+
 func TestEmail_SendLogsNoText(t *testing.T) {
 	var lines []string
 	l := &mocks.LoggerMock{LogfFunc: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }}
@@ -1773,6 +1834,11 @@ func TestExtractEmailAddress(t *testing.T) {
 		{"with leading whitespace", "  john@example.com", "john@example.com"},
 		{"with trailing whitespace", "john@example.com  ", "john@example.com"},
 		{"display name with whitespace", "  \"John Doe\" <john@example.com>  ", "john@example.com"},
+		{"quoted local part with a space", `"john doe"@example.org`, `"john doe"@example.org`},
+		{"quoted local part with an angle bracket", `"a>b"@example.org`, `"a>b"@example.org`},
+		{"quoted local part with a quote and a backslash", `"a\"b\\c"@example.org`, `"a\"b\\c"@example.org`},
+		{"quoted local part and display name", `"John Doe" <"john doe"@example.org>`, `"john doe"@example.org`},
+		{"quotes that are not needed", `"john.doe"@example.org`, "john.doe@example.org"},
 		{"invalid email returns original", "not-an-email", "not-an-email"},
 		{"empty string returns original", "", ""},
 	}
