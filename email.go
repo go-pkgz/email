@@ -620,14 +620,16 @@ func (params Params) validateHeaders() error {
 	}
 
 	// an address that doesn't parse goes between the "<" and ">" of the SMTP command as given,
-	// so it can't have a ">" before its end
+	// so it can't have a ">" before its end. Separators left after the ">" don't count,
+	// servers accept "John <john@example.org>,"
 	checkAddress := func(name, addr string) error {
 		trimmed := strings.TrimSpace(addr)
 		if _, err := mail.ParseAddress(trimmed); err == nil {
 			return nil
 		}
+		trimmed = strings.TrimRight(trimmed, ",; ")
 		if i := strings.Index(trimmed, ">"); i >= 0 && i < len(trimmed)-1 {
-			return fmt.Errorf("invalid %s address %q", name, addr)
+			return fmt.Errorf(`invalid %s address %q: has ">" before its end`, name, addr)
 		}
 		return nil
 	}

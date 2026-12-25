@@ -79,6 +79,7 @@ Key design points that span files:
   their words.
   `extractEmailAddress` and `formatAddress` fall back to the raw string if parsing fails; `validateHeaders` rejects
   such a string when it has a `>` before its end, since it can't go between the `<` and `>` of the SMTP command.
+  Commas, semicolons and spaces left after the `>` don't count, servers accept `John <john@example.org>,`.
 
 - **`timeNow` field** is an injectable clock (`func() time.Time`, defaults to `time.Now`) so tests can pin the
   Date header deterministically — set `s.timeNow` directly in tests.

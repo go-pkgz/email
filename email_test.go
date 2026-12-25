@@ -681,8 +681,10 @@ func TestEmail_SendMalformedAddress(t *testing.T) {
 		params Params
 		expErr string
 	}{
-		{"recipient", Params{From: good, To: []string{good, bad}}, `can't make email message: invalid To address "a>b@example.org"`},
-		{"sender", Params{From: bad, To: []string{good}}, `can't make email message: invalid From address "a>b@example.org"`},
+		{"recipient", Params{From: good, To: []string{good, bad}}, `can't make email message: invalid To address "a>b@example.org": has ">" before its end`},
+		{"sender", Params{From: bad, To: []string{good}}, `can't make email message: invalid From address "a>b@example.org": has ">" before its end`},
+		{"two recipients in one", Params{From: good, To: []string{"A <a@example.org>, B <b@example.org>"}},
+			`can't make email message: invalid To address "A <a@example.org>, B <b@example.org>": has ">" before its end`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -708,7 +710,8 @@ func TestEmail_SendMalformedAddress(t *testing.T) {
 	}
 
 	// these don't parse either, some servers accept them
-	for _, addr := range []string{"me@example.org <me@example.org>", "me@example.org <me@example.org> ", "me@example.org>"} {
+	for _, addr := range []string{"me@example.org <me@example.org>", "me@example.org <me@example.org> ", "me@example.org>",
+		"John <john@example.org>,", "John <john@example.org>;"} {
 		t.Run(fmt.Sprintf("%q is sent as given", addr), func(t *testing.T) {
 			client := newBatchClientMock()
 			require.NoError(t, NewSender("localhost", SMTP(client)).Send("some text", Params{From: addr, To: []string{addr}}))
