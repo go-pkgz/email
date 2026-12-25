@@ -400,13 +400,16 @@ func (em *Sender) quit(client SMTPClient) bool {
 
 // extractEmailAddress extracts the email address from a string that may contain a display name.
 // For example, it converts `"John Doe" <john@example.com>` to `john@example.com`.
+// A local part that needs quotes keeps them, i.e. `"john doe"@example.com`.
 // If parsing fails, it returns the original string unchanged.
 func extractEmailAddress(from string) string {
 	addr, err := mail.ParseAddress(strings.TrimSpace(from))
 	if err != nil {
 		return from
 	}
-	return addr.Address
+	// the parsed Address has no quotes around the local part, String adds them where they are needed
+	bare := (&mail.Address{Address: addr.Address}).String()
+	return strings.TrimSuffix(strings.TrimPrefix(bare, "<"), ">")
 }
 
 // formatAddress makes the header value of an address with a display name, encoding a non-ASCII name as RFC 2047 says,
@@ -607,10 +610,26 @@ func (params Params) checkEnvelope() error {
 
 // validateHeaders rejects user-provided values which would break out of the header they are put into.
 // CR and LF allow injecting arbitrary headers and message body, i.e. sending a different email than the caller intended.
+// It also rejects From and To addresses which can't be put into MAIL FROM and RCPT TO.
 func (params Params) validateHeaders() error {
 	check := func(name, value string) error {
 		if strings.ContainsAny(value, "\r\n") {
 			return fmt.Errorf("invalid %s header value %q: contains CR or LF", name, value)
+		}
+		return nil
+	}
+
+	// an address that doesn't parse goes between the "<" and ">" of the SMTP command as given,
+	// so it can't have a ">" before its end. Separators left after the ">" don't count,
+	// servers accept "John <john@example.org>,"
+	checkAddress := func(name, addr string) error {
+		trimmed := strings.TrimSpace(addr)
+		if _, err := mail.ParseAddress(trimmed); err == nil {
+			return nil
+		}
+		trimmed = strings.TrimRight(trimmed, ",; ")
+		if i := strings.Index(trimmed, ">"); i >= 0 && i < len(trimmed)-1 {
+			return fmt.Errorf(`invalid %s address %q: has ">" before its end`, name, addr)
 		}
 		return nil
 	}
@@ -630,8 +649,11 @@ func (params Params) validateHeaders() error {
 		if err := check("To", to); err != nil {
 			return err
 		}
+		if err := checkAddress("To", to); err != nil {
+			return err
+		}
 	}
-	return nil
+	return checkAddress("From", params.From)
 }
 
 // buildMessage makes the complete message, headers and body, in a single buffer the caller sends as is
