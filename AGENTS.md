@@ -13,7 +13,7 @@ tests. Not designed for high-volume/low-latency bulk sending. Go 1.19.
 - Test: `go test -race ./...` — CI runs with `TZ=America/Chicago`; the Date header uses RFC1123Z with an
   injectable clock, so timezone can affect assertions. Match CI: `TZ=America/Chicago go test -race ./...`.
 - Single test: `go test -run TestEmail_Send`
-- Lint: `golangci-lint run` from repo root (config is golangci-lint **v2** format; CI pins v2.15.0)
+- Lint: `golangci-lint run` from repo root (config is golangci-lint **v2** format; CI pins v2.16.0)
 - Regenerate mocks: `go generate ./...` (requires `moq`; do not hand-edit files under `mocks/`)
 
 ## Architecture
