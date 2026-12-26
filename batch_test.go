@@ -120,17 +120,6 @@ func (c *passingDeadlineCtx) Deadline() (time.Time, bool) {
 	return time.Now().Add(time.Hour), true
 }
 
-func newBatchClientMock() *mocks.SMTPClientMock {
-	return &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		MailFunc:  func(string) error { return nil },
-		RcptFunc:  func(string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return &fakeWriterCloser{buff: &bytes.Buffer{}}, nil },
-		QuitFunc:  func() error { return nil },
-		CloseFunc: func() error { return nil },
-	}
-}
-
 func TestEmail_SendBatchWithClient(t *testing.T) {
 	msg := func(to ...string) Message {
 		return Message{Text: "text", Params: Params{From: "from@example.com", To: to, Subject: "subj"}}
@@ -138,7 +127,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	rejected := &textproto.Error{Code: 550, Msg: "no such user"}
 
 	t.Run("all sent with one auth and one quit", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client), Auth("user", "passwd"))
 		require.NoError(t, sender.SendBatch(context.Background(), []Message{msg("a@example.com"), msg("b@example.com"), msg("c@example.com")}))
 		assert.Len(t, client.AuthCalls(), 1)
@@ -149,7 +138,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("bad message skipped before any smtp command", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		bad := msg("b@example.com")
 		bad.Params.Attachments = []string{"testdata/no-such-file"}
@@ -166,7 +155,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("rejected message reset and the batch goes on", func(t *testing.T) {
-		mock := newBatchClientMock()
+		mock := newSMTPClientMock()
 		mock.RcptFunc = func(to string) error {
 			if to == "unknown@example.com" {
 				return rejected
@@ -188,7 +177,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("rejected message without rset support stops the batch", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		client.RcptFunc = func(to string) error {
 			if to == "unknown@example.com" {
 				return rejected
@@ -208,7 +197,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("failed reset stops the batch", func(t *testing.T) {
-		mock := newBatchClientMock()
+		mock := newSMTPClientMock()
 		mock.RcptFunc = func(string) error { return rejected }
 		client := newResettableClient(mock, errors.New("reset failed"))
 		sender := NewSender("localhost", SMTP(client))
@@ -223,7 +212,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("broken connection stops the batch without rset", func(t *testing.T) {
-		mock := newBatchClientMock()
+		mock := newSMTPClientMock()
 		mock.DataFunc = func() (io.WriteCloser, error) { return &fakeWriterCloser{buff: &bytes.Buffer{}, fail: true}, nil }
 		client := newResettableClient(mock, nil)
 		sender := NewSender("localhost", SMTP(client))
@@ -241,8 +230,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	t.Run("canceled in the middle", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		client := newBatchClientMock()
-		client.QuitFunc = func() error { return nil }
+		client := newSMTPClientMock()
 		client.MailFunc = func(string) error { cancel(); return nil }
 		sender := NewSender("localhost", SMTP(client))
 		err := sender.SendBatch(ctx, []Message{msg("a@example.com"), msg("b@example.com"), msg("c@example.com")})
@@ -259,7 +247,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	t.Run("rejected as ctx is done keeps the server reply", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		mock := newBatchClientMock()
+		mock := newSMTPClientMock()
 		mock.RcptFunc = func(string) error { cancel(); return rejected }
 		client := newResettableClient(mock, nil)
 		sender := NewSender("localhost", SMTP(client))
@@ -292,7 +280,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				ctx, end := tt.ctx()
 				defer end()
-				mock := newBatchClientMock()
+				mock := newSMTPClientMock()
 				mock.RcptFunc = func(string) error { return rejected }
 				client := newResettableClient(mock, nil)
 				client.ResetFunc = func() error { end(); return errors.New("connection closed") }
@@ -312,7 +300,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("session not set up, nothing sent", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		client.AuthFunc = func(smtp.Auth) error { return errors.New("bad credentials") }
 		sender := NewSender("localhost", SMTP(client), Auth("user", "passwd"))
 		err := sender.SendBatch(context.Background(), []Message{msg("a@example.com")})
@@ -327,7 +315,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	t.Run("canceled before the call", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		require.ErrorIs(t, sender.SendBatch(ctx, []Message{msg("a@example.com")}), context.Canceled)
 		assert.Empty(t, client.MailCalls())
@@ -335,7 +323,7 @@ func TestEmail_SendBatchWithClient(t *testing.T) {
 	})
 
 	t.Run("empty batch", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		require.NoError(t, sender.SendBatch(context.Background(), nil))
 		assert.Empty(t, client.MailCalls())
