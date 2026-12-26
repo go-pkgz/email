@@ -171,24 +171,30 @@ func (em *Sender) SendContext(ctx context.Context, text string, params Params) e
 		return err
 	}
 
-	if err := params.checkEnvelope(); err != nil {
+	// prepare before connecting so a bad message never reaches the server
+	msg, err := em.prepareMessage(text, params)
+	if err != nil {
 		return err
 	}
-
-	// message is built before the connection is made, this way a bad message doesn't reach the server at all
-	msg, err := em.buildMessage(text, params)
-	if err != nil {
-		return fmt.Errorf("can't make email message: %w", err)
-	}
-
 	if err := sess.open(ctx); err != nil {
 		return err
 	}
-	if err := em.transaction(sess.client, msg, params); err != nil {
+	if err := sess.transaction(msg, params); err != nil {
 		return err
 	}
 	sess.quit()
 	return nil
+}
+
+func (em *Sender) prepareMessage(text string, params Params) (*bytes.Buffer, error) {
+	if err := params.checkEnvelope(); err != nil {
+		return nil, err
+	}
+	msg, err := em.buildMessage(text, params)
+	if err != nil {
+		return nil, fmt.Errorf("can't make email message: %w", err)
+	}
+	return msg, nil
 }
 
 // SendBatch sends messages one after another over a single SMTP connection, authenticating once,
@@ -227,7 +233,7 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 		}
 
 		em.logger.Logf("[DEBUG] send batch message %d, %d bytes to %v", i, len(m.Text), m.Params.To)
-		err := em.sendMessage(sess.client, m)
+		err := sess.sendBatchMessage(m)
 		if err == nil {
 			continue
 		}
@@ -245,7 +251,7 @@ func (em *Sender) SendBatch(ctx context.Context, msgs []Message) error {
 			em.fillUnsent(errs[i+1:], cerr)
 			break
 		}
-		if rerr := em.reset(sess.client, err); rerr != nil {
+		if rerr := sess.reset(err); rerr != nil {
 			if cerr := ctxDone(ctx); cerr != nil {
 				rerr = fmt.Errorf("%w: %v", cerr, rerr)
 			}
@@ -330,25 +336,22 @@ type messageError struct{ err error }
 func (e *messageError) Error() string { return e.err.Error() }
 func (e *messageError) Unwrap() error { return e.err }
 
-func (em *Sender) sendMessage(client SMTPClient, m Message) error {
-	if err := m.Params.checkEnvelope(); err != nil {
+func (s *session) sendBatchMessage(m Message) error {
+	msg, err := s.em.prepareMessage(m.Text, m.Params)
+	if err != nil {
 		return &messageError{err: err}
 	}
-	msg, err := em.buildMessage(m.Text, m.Params)
-	if err != nil {
-		return &messageError{err: fmt.Errorf("can't make email message: %w", err)}
-	}
-	return em.transaction(client, msg, m.Params)
+	return s.transaction(msg, m.Params)
 }
 
 // reset aborts the failed transaction so the next message can start a new one.
 // It returns an error when the session can't go on: the connection broke, or the client has no RSET.
-func (em *Sender) reset(client SMTPClient, failure error) error {
+func (s *session) reset(failure error) error {
 	var reply *textproto.Error
 	if !errors.As(failure, &reply) { // no reply from the server, i.e. the connection broke mid-transaction
 		return failure
 	}
-	r, ok := client.(resetter)
+	r, ok := s.client.(resetter)
 	if !ok {
 		return errors.New("smtp client can't reset the transaction")
 	}
@@ -364,18 +367,18 @@ func (em *Sender) fillUnsent(errs []error, err error) {
 	}
 }
 
-func (em *Sender) transaction(client SMTPClient, msg *bytes.Buffer, params Params) error {
-	if err := client.Mail(extractEmailAddress(params.From)); err != nil {
+func (s *session) transaction(msg *bytes.Buffer, params Params) error {
+	if err := s.client.Mail(extractEmailAddress(params.From)); err != nil {
 		return fmt.Errorf("bad from address %q: %w", params.From, err)
 	}
 
 	for _, rcpt := range params.To {
-		if err := client.Rcpt(extractEmailAddress(rcpt)); err != nil {
+		if err := s.client.Rcpt(extractEmailAddress(rcpt)); err != nil {
 			return fmt.Errorf("bad to address %q: %w", rcpt, err)
 		}
 	}
 
-	writer, err := client.Data()
+	writer, err := s.client.Data()
 	if err != nil {
 		return fmt.Errorf("can't make email writer: %w", err)
 	}
@@ -659,14 +662,6 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 		fmt.Fprintf(buff, "%s: %s\n", h, v)
 	}
 
-	// body writers are made upfront because the boundaries they pick are needed in the headers,
-	// they write nothing until used, i.e. after all the headers are in the buffer
-	qp := quotedprintable.NewWriter(buff)
-	mpMixed := multipart.NewWriter(buff)
-	boundaryMixed := mpMixed.Boundary()
-	mpRelated := multipart.NewWriter(buff)
-	boundaryRelated := mpRelated.Boundary()
-
 	from, _ := foldWords(formatAddress(params.From), len("From: "), 0)
 	addHeader("From", from)
 	to := make([]string, 0, len(params.To))
@@ -686,20 +681,15 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 		addHeader("In-reply-to", "<"+params.InReplyTo+">")
 	}
 
-	withAttachments := len(params.Attachments) > 0
-	withInlineImg := len(params.InlineImages) > 0
-
 	addHeader("MIME-version", "1.0")
 	addHeader("Date", em.timeNow().Format(time.RFC1123Z))
 
-	if withAttachments {
-		addHeader("Content-Type", fmt.Sprintf("multipart/mixed; boundary=%q\r\n\r\n%s\r",
-			boundaryMixed, "--"+boundaryMixed))
+	var mixed, related *multipart.Writer
+	if len(params.Attachments) > 0 {
+		mixed = startMultipart(buff, "mixed")
 	}
-
-	if withInlineImg {
-		addHeader("Content-Type", fmt.Sprintf("multipart/related; boundary=%q\r\n\r\n%s\r",
-			boundaryRelated, "--"+boundaryRelated))
+	if len(params.InlineImages) > 0 {
+		related = startMultipart(buff, "related")
 	}
 
 	addHeader("Content-Transfer-Encoding", "quoted-printable")
@@ -707,20 +697,20 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 
 	buff.WriteString("\n") // empty line between the headers and the body
 
-	if err := em.writeBody(qp, text); err != nil {
+	if err := em.writeBody(quotedprintable.NewWriter(buff), text); err != nil {
 		return nil, fmt.Errorf("failed to write body: %w", err)
 	}
 
-	if withInlineImg {
+	if related != nil {
 		buff.WriteString("\r\n\r\n")
-		if err := em.writeFiles(mpRelated, params.InlineImages, "inline"); err != nil {
+		if err := em.writeFiles(related, params.InlineImages, "inline"); err != nil {
 			return nil, fmt.Errorf("failed to write inline images: %w", err)
 		}
 	}
 
-	if withAttachments {
+	if mixed != nil {
 		buff.WriteString("\r\n\r\n")
-		if err := em.writeFiles(mpMixed, params.Attachments, "attachment"); err != nil {
+		if err := em.writeFiles(mixed, params.Attachments, "attachment"); err != nil {
 			return nil, fmt.Errorf("failed to write attachments: %w", err)
 		}
 	}
@@ -728,14 +718,19 @@ func (em *Sender) buildMessage(text string, params Params) (*bytes.Buffer, error
 	return buff, nil
 }
 
+// startMultipart opens the first part, which is written directly to buff before writeFiles adds the rest.
+func startMultipart(buff *bytes.Buffer, subtype string) *multipart.Writer {
+	mp := multipart.NewWriter(buff)
+	boundary := mp.Boundary()
+	fmt.Fprintf(buff, "Content-Type: multipart/%s; boundary=%q\r\n\r\n--%s\r\n", subtype, boundary, boundary)
+	return mp
+}
+
 func (em *Sender) writeBody(wc io.WriteCloser, text string) error {
 	if _, err := wc.Write([]byte(text)); err != nil {
 		return err
 	}
-	if err := wc.Close(); err != nil {
-		return err
-	}
-	return nil
+	return wc.Close()
 }
 
 func (em *Sender) writeFiles(mp *multipart.Writer, files []string, disposition string) error {
@@ -756,10 +751,7 @@ func (em *Sender) writeFiles(mp *multipart.Writer, files []string, disposition s
 			return err
 		}
 	}
-	if err := mp.Close(); err != nil {
-		return err
-	}
-	return nil
+	return mp.Close()
 }
 
 // writeFile adds a single file as a mime part, the file is closed on every return path.

@@ -128,8 +128,9 @@ func TestEmail_ClientHELOHost(t *testing.T) {
 				return expectSMTPQuit(conn, reader)
 			})
 
-			client, _, err := tt.sender(host, port).client(context.Background())
+			client, stop, err := tt.sender(host, port).client(context.Background())
 			require.NoError(t, err)
+			t.Cleanup(stop)
 			require.NoError(t, client.Quit())
 			waitSMTPTestServer(t, done)
 		})
@@ -166,8 +167,9 @@ func TestEmail_ClientWithoutHELOHostGreetsLocalhost(t *testing.T) {
 		return expectSMTPQuit(conn, reader)
 	})
 
-	client, _, err := NewSender(host, Port(port)).client(context.Background())
+	client, stop, err := NewSender(host, Port(port)).client(context.Background())
 	require.NoError(t, err)
+	t.Cleanup(stop)
 	require.NoError(t, client.Mail("sender@example.com"))
 	require.NoError(t, client.Quit())
 	waitSMTPTestServer(t, done)
@@ -203,8 +205,9 @@ func TestEmail_ClientHELOFallback(t *testing.T) {
 	})
 
 	sender := NewSender(host, Port(port), HELOHost("client.example.net"))
-	client, _, err := sender.client(context.Background())
+	client, stop, err := sender.client(context.Background())
 	require.NoError(t, err)
+	t.Cleanup(stop)
 	require.NoError(t, client.Quit())
 	waitSMTPTestServer(t, done)
 }
@@ -365,8 +368,9 @@ func TestEmail_ClientSTARTTLSReusesHELOHost(t *testing.T) {
 	})
 
 	sender := NewSender(host, Port(port), STARTTLS(true), InsecureSkipVerify(true), HELOHost("client.example.net"))
-	client, _, err := sender.client(context.Background())
+	client, stop, err := sender.client(context.Background())
 	require.NoError(t, err)
+	t.Cleanup(stop)
 	require.NoError(t, client.Quit())
 	waitSMTPTestServer(t, done)
 }
@@ -396,22 +400,17 @@ func TestEmail_ClientTLSHELOHost(t *testing.T) {
 	})
 
 	sender := NewSender(host, Port(port), TLS(true), InsecureSkipVerify(true), HELOHost("client.example.net"))
-	client, _, err := sender.client(context.Background())
+	client, stop, err := sender.client(context.Background())
 	require.NoError(t, err)
+	t.Cleanup(stop)
 	require.NoError(t, client.Quit())
 	waitSMTPTestServer(t, done)
 }
 
 func TestEmail_Send(t *testing.T) {
 	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient),
 		Auth("user", "pass"), TimeOut(time.Second), HELOHost("ignored.example.net"))
@@ -443,14 +442,8 @@ func TestEmail_Send(t *testing.T) {
 
 func TestEmail_SendWithDisplayName(t *testing.T) {
 	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient),
 		Auth("user", "pass"), TimeOut(time.Second))
@@ -479,15 +472,8 @@ func TestEmail_LoginAuth(t *testing.T) {
 }
 
 func TestEmail_SendFailedAuth(t *testing.T) {
-	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return errors.New("auth error") },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.AuthFunc = func(_ smtp.Auth) error { return errors.New("auth error") }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient),
 		Auth("user", "pass"))
@@ -503,15 +489,8 @@ func TestEmail_SendFailedAuth(t *testing.T) {
 }
 
 func TestEmail_SendFailedQUIT(t *testing.T) {
-	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return errors.New("quit error") },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.QuitFunc = func() error { return errors.New("quit error") }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 	err := s.Send("some text\n", Params{
@@ -525,15 +504,9 @@ func TestEmail_SendFailedQUIT(t *testing.T) {
 }
 
 func TestEmail_SendFailedCLOSE(t *testing.T) {
-	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return errors.New("close error") },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return errors.New("quit error") },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.CloseFunc = func() error { return errors.New("close error") }
+	smtpClient.QuitFunc = func() error { return errors.New("quit error") }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 	err := s.Send("some text\n", Params{
@@ -547,15 +520,8 @@ func TestEmail_SendFailedCLOSE(t *testing.T) {
 }
 
 func TestEmail_SendFailedRCPTO(t *testing.T) {
-	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return errors.New("RCPT error") },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.RcptFunc = func(_ string) error { return errors.New("RCPT error") }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 	err := s.Send("some text\n", Params{
@@ -604,7 +570,7 @@ func TestEmail_SendConnectionRefused(t *testing.T) {
 func TestEmail_SendEmptyRecipient(t *testing.T) {
 	for _, to := range [][]string{{""}, {"to@example.com", ""}, {"to@example.com", " \t"}} {
 		t.Run(fmt.Sprintf("to %q", to), func(t *testing.T) {
-			smtpClient := newBatchClientMock()
+			smtpClient := newSMTPClientMock()
 			s := NewSender("localhost", SMTP(smtpClient))
 			err := s.Send("some text", Params{From: "from@example.com", To: to})
 			require.EqualError(t, err, "empty recipient")
@@ -615,7 +581,7 @@ func TestEmail_SendEmptyRecipient(t *testing.T) {
 	}
 
 	t.Run("batch goes on after a message with an empty recipient", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		err := sender.SendBatch(context.Background(), []Message{
 			{Text: "first", Params: Params{From: "from@example.com", To: []string{"a@example.com", ""}}},
@@ -633,7 +599,7 @@ func TestEmail_SendEmptyRecipient(t *testing.T) {
 func TestEmail_SendNoSender(t *testing.T) {
 	for _, from := range []string{"", "  "} {
 		t.Run(fmt.Sprintf("from %q", from), func(t *testing.T) {
-			smtpClient := newBatchClientMock()
+			smtpClient := newSMTPClientMock()
 			s := NewSender("localhost", SMTP(smtpClient))
 			err := s.Send("some text", Params{From: from, To: []string{"to@example.com"}})
 			require.EqualError(t, err, "no sender")
@@ -643,7 +609,7 @@ func TestEmail_SendNoSender(t *testing.T) {
 	}
 
 	t.Run("batch goes on after a message without sender", func(t *testing.T) {
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		sender := NewSender("localhost", SMTP(client))
 		err := sender.SendBatch(context.Background(), []Message{
 			{Text: "first", Params: Params{To: []string{"a@example.com"}}},
@@ -662,7 +628,7 @@ func TestEmail_SendNoSender(t *testing.T) {
 func TestEmail_SendQuotedLocalPart(t *testing.T) {
 	for _, addr := range []string{`"john doe"@example.org`, `"a>b"@example.org`} {
 		t.Run(addr, func(t *testing.T) {
-			client := newBatchClientMock()
+			client := newSMTPClientMock()
 			s := NewSender("localhost", SMTP(client))
 			require.NoError(t, s.Send("some text", Params{From: addr, To: []string{"to@example.org", "John <" + addr + ">"}}))
 			require.Len(t, client.MailCalls(), 1)
@@ -688,7 +654,7 @@ func TestEmail_SendMalformedAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := newBatchClientMock()
+			client := newSMTPClientMock()
 			err := NewSender("localhost", SMTP(client)).Send("some text", tt.params)
 			require.EqualError(t, err, tt.expErr)
 			assert.Empty(t, client.MailCalls(), "rejected before talking to the server")
@@ -696,7 +662,7 @@ func TestEmail_SendMalformedAddress(t *testing.T) {
 		})
 
 		t.Run(tt.name+" in a batch", func(t *testing.T) {
-			client := newBatchClientMock()
+			client := newSMTPClientMock()
 			err := NewSender("localhost", SMTP(client)).SendBatch(context.Background(), []Message{
 				{Text: "first", Params: tt.params},
 				{Text: "second", Params: Params{From: good, To: []string{good}}},
@@ -713,7 +679,7 @@ func TestEmail_SendMalformedAddress(t *testing.T) {
 	for _, addr := range []string{"me@example.org <me@example.org>", "me@example.org <me@example.org> ", "me@example.org>",
 		"John <john@example.org>,", "John <john@example.org>;"} {
 		t.Run(fmt.Sprintf("%q is sent as given", addr), func(t *testing.T) {
-			client := newBatchClientMock()
+			client := newSMTPClientMock()
 			require.NoError(t, NewSender("localhost", SMTP(client)).Send("some text", Params{From: addr, To: []string{addr}}))
 			require.Len(t, client.MailCalls(), 1)
 			assert.Equal(t, addr, client.MailCalls()[0].From)
@@ -729,7 +695,7 @@ func TestEmail_SendLogsNoText(t *testing.T) {
 	secret := "password reset code 123456"
 	params := Params{From: "from@example.com", To: []string{"to@example.com"}}
 
-	s := NewSender("localhost", SMTP(newBatchClientMock()), Log(l))
+	s := NewSender("localhost", SMTP(newSMTPClientMock()), Log(l))
 	require.NoError(t, s.Send(secret, params))
 	require.NoError(t, s.SendBatch(context.Background(), []Message{{Text: secret, Params: params}}))
 
@@ -769,14 +735,8 @@ func TestEmail_SendFailed(t *testing.T) {
 
 	{
 		wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil), fail: true}
-		smtpClient := &mocks.SMTPClientMock{
-			AuthFunc:  func(_ smtp.Auth) error { return nil },
-			CloseFunc: func() error { return nil },
-			MailFunc:  func(string) error { return nil },
-			QuitFunc:  func() error { return nil },
-			RcptFunc:  func(_ string) error { return nil },
-			DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-		}
+		smtpClient := newSMTPClientMock()
+		smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 
 		s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 		err := s.Send("some text\n", Params{
@@ -787,15 +747,8 @@ func TestEmail_SendFailed(t *testing.T) {
 		require.EqualError(t, err, "failed to send email body to [\"to@example.com\"]: write error")
 	}
 	{
-		wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-		smtpClient := &mocks.SMTPClientMock{
-			AuthFunc:  func(_ smtp.Auth) error { return nil },
-			CloseFunc: func() error { return nil },
-			MailFunc:  func(string) error { return errors.New("mail error") },
-			QuitFunc:  func() error { return nil },
-			RcptFunc:  func(_ string) error { return nil },
-			DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-		}
+		smtpClient := newSMTPClientMock()
+		smtpClient.MailFunc = func(string) error { return errors.New("mail error") }
 
 		s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 		err := s.Send("some text\n", Params{
@@ -807,14 +760,8 @@ func TestEmail_SendFailed(t *testing.T) {
 	}
 	{
 		wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-		smtpClient := &mocks.SMTPClientMock{
-			AuthFunc:  func(_ smtp.Auth) error { return nil },
-			CloseFunc: func() error { return nil },
-			MailFunc:  func(string) error { return nil },
-			QuitFunc:  func() error { return nil },
-			RcptFunc:  func(_ string) error { return nil },
-			DataFunc:  func() (io.WriteCloser, error) { return wc, errors.New("data error") },
-		}
+		smtpClient := newSMTPClientMock()
+		smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, errors.New("data error") }
 
 		s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 		err := s.Send("some text\n", Params{
@@ -825,15 +772,7 @@ func TestEmail_SendFailed(t *testing.T) {
 		require.EqualError(t, err, "can't make email writer: data error")
 	}
 	{
-		wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-		smtpClient := &mocks.SMTPClientMock{
-			AuthFunc:  func(_ smtp.Auth) error { return nil },
-			CloseFunc: func() error { return nil },
-			MailFunc:  func(string) error { return nil },
-			QuitFunc:  func() error { return nil },
-			RcptFunc:  func(_ string) error { return nil },
-			DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-		}
+		smtpClient := newSMTPClientMock()
 
 		s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 		err := s.Send("some text\n", Params{
@@ -848,14 +787,8 @@ func TestEmail_SendFailed(t *testing.T) {
 
 func TestEmail_SendRejectedBody(t *testing.T) {
 	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil), closeErr: errors.New("552 5.3.4 message too big")}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
+	smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 
 	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 	err := s.Send("some text\n", Params{
@@ -914,14 +847,8 @@ func TestEmail_SendHeaderInjection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-			smtpClient := &mocks.SMTPClientMock{
-				AuthFunc:  func(_ smtp.Auth) error { return nil },
-				CloseFunc: func() error { return nil },
-				MailFunc:  func(string) error { return nil },
-				QuitFunc:  func() error { return nil },
-				RcptFunc:  func(_ string) error { return nil },
-				DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-			}
+			smtpClient := newSMTPClientMock()
+			smtpClient.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 
 			s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
 			err := s.Send("some text\n", tt.params)
@@ -938,17 +865,9 @@ func TestEmail_SendHeaderInjection(t *testing.T) {
 }
 
 func TestEmail_SendNoDataOnBadMessage(t *testing.T) {
-	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	smtpClient := &mocks.SMTPClientMock{
-		AuthFunc:  func(_ smtp.Auth) error { return nil },
-		CloseFunc: func() error { return nil },
-		MailFunc:  func(string) error { return nil },
-		QuitFunc:  func() error { return nil },
-		RcptFunc:  func(_ string) error { return nil },
-		DataFunc:  func() (io.WriteCloser, error) { return wc, nil },
-	}
+	smtpClient := newSMTPClientMock()
 
-	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient))
+	s := NewSender("localhost", ContentType("text/html"), SMTP(smtpClient), Auth("user", "pass"))
 	err := s.Send("some text\n", Params{
 		From:        "from@example.com",
 		To:          []string{"to@example.com"},
@@ -957,6 +876,7 @@ func TestEmail_SendNoDataOnBadMessage(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can't make email message")
+	assert.Empty(t, smtpClient.AuthCalls(), "message is built before authentication")
 	assert.Empty(t, smtpClient.DataCalls(), "message is built before the data command")
 	assert.Empty(t, smtpClient.MailCalls())
 	assert.Len(t, smtpClient.CloseCalls(), 1, "client set with the SMTP option is closed on every failure")
@@ -1008,7 +928,7 @@ func TestEmail_buildMessageEmptyContentType(t *testing.T) {
 
 	t.Run("option applied to a made sender", func(t *testing.T) {
 		wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-		client := newBatchClientMock()
+		client := newSMTPClientMock()
 		client.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 		s := NewSender("localhost", ContentType("text/html"), SMTP(client))
 		ContentType("")(s)
@@ -1127,7 +1047,7 @@ func TestJoinAddresses(t *testing.T) {
 
 func TestEmail_SendFoldsLongTo(t *testing.T) {
 	wc := &fakeWriterCloser{buff: bytes.NewBuffer(nil)}
-	client := newBatchClientMock()
+	client := newSMTPClientMock()
 	client.DataFunc = func() (io.WriteCloser, error) { return wc, nil }
 	s := NewSender("localhost", SMTP(client))
 
@@ -1378,7 +1298,8 @@ func TestEmail_buildMessageWithMIMEAndAttachmentsAndInlineImages(t *testing.T) {
 		Port(2525),
 		Log(l))
 
-	msg, err := e.buildMessage("<div>this is a test mail with inline images</div><div><img src=\"cid:image.jpg\"></div>\n", Params{
+	const html = `<div>this is a test mail with inline images</div><div><img src="cid:image.jpg"></div>`
+	msg, err := e.buildMessage(html+"\n", Params{
 		From:         "from@example.com",
 		To:           []string{"to@example.com"},
 		Subject:      "test email with attachments",
@@ -1387,6 +1308,11 @@ func TestEmail_buildMessageWithMIMEAndAttachmentsAndInlineImages(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Contains(t, msg.String(), "MIME-version: 1.0", msg.String())
+	headers := regexp.MustCompile(`Content-Type: multipart/[^;]+; boundary="([^"]+)"`).FindAllStringSubmatch(msg.String(), -1)
+	require.Len(t, headers, 2)
+	for _, h := range headers {
+		assert.Contains(t, msg.String(), h[0]+"\r\n\r\n--"+h[1]+"\r\n")
+	}
 	tree := parseMIMETree(t, msg.String())
 	require.Equal(t, "multipart/mixed", tree.mediaType)
 	related, ok := tree.firstChild("multipart/related")
@@ -1394,6 +1320,7 @@ func TestEmail_buildMessageWithMIMEAndAttachmentsAndInlineImages(t *testing.T) {
 	htmlBody, ok := related.firstChild("text/html")
 	require.True(t, ok, "html body inside related")
 	assert.Empty(t, htmlBody.disposition)
+	assert.Equal(t, html+"\r\n\r\n", string(htmlBody.content))
 	img, ok := related.firstChild("image/jpeg")
 	require.True(t, ok, "inline image inside related, not directly under mixed")
 	require.Len(t, related.childrenByDisposition("inline"), 1)
@@ -1712,6 +1639,17 @@ func TestSender_String(t *testing.T) {
 //		})
 //	require.NoError(t, err)
 // }
+
+func newSMTPClientMock() *mocks.SMTPClientMock {
+	return &mocks.SMTPClientMock{
+		AuthFunc:  func(_ smtp.Auth) error { return nil },
+		MailFunc:  func(string) error { return nil },
+		RcptFunc:  func(string) error { return nil },
+		DataFunc:  func() (io.WriteCloser, error) { return &fakeWriterCloser{buff: &bytes.Buffer{}}, nil },
+		QuitFunc:  func() error { return nil },
+		CloseFunc: func() error { return nil },
+	}
+}
 
 type fakeWriterCloser struct {
 	buff     *bytes.Buffer
