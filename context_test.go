@@ -61,11 +61,10 @@ func TestEmail_SendContext(t *testing.T) {
 	})
 
 	sender := NewSender(host, Port(port), TimeOut(time.Second*5))
-	watchers := ctxWatchers() // other tests can leave some
 	params := Params{From: "from@example.com", To: []string{"to@example.com"}, Subject: "subj"}
 	require.NoError(t, sender.SendContext(context.Background(), "test body", params))
 	waitSMTPTestServer(t, done)
-	assert.Eventually(t, func() bool { return ctxWatchers() <= watchers }, time.Second*3, time.Millisecond*10,
+	assert.Eventually(t, func() bool { return ctxWatchers() == 0 }, time.Second*3, time.Millisecond*10,
 		"the goroutine watching the context is still running")
 }
 
